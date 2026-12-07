@@ -165,7 +165,7 @@ struct HitViewReporter: NSViewRepresentable {
 // MARK: - Timeline view
 
 final class TrimDrag: ObservableObject {
-    enum Mode { case inHandle, outHandle, move(Double), scrub }
+    enum Mode { case inHandle, outHandle, pressInside(Double), move(Double), scrub }
     var mode: Mode?
     var zoomStart: Double?
 }
@@ -220,9 +220,9 @@ struct TrimTimeline: View {
                 ZStack {
                     RoundedRectangle(cornerRadius: 5).stroke(Brand.bright, lineWidth: 3)
                     HStack {
-                        gripView
+                        gripView(active: state.trimEdge == .inPoint)
                         Spacer(minLength: 0)
-                        gripView
+                        gripView(active: state.trimEdge == .outPoint)
                     }
                 }
                 .frame(width: max(grip * 2, x1 - x0 + grip * 2), height: h)
@@ -236,9 +236,21 @@ struct TrimTimeline: View {
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { g in onDrag(g, clip: clip, width: w, x0: x0, x1: x1) }
-                    .onEnded { _ in
+                    .onEnded { g in
+                        let mode = drag.mode
                         drag.mode = nil
-                        state.endScrub(resumeFromIn: true)
+                        switch mode {
+                        case .pressInside:
+                            // A click inside the selection only moves the playhead there.
+                            state.scrub(zoom.t(min(max(g.startLocation.x, 0), w), w))
+                            state.endScrub(resumeFromIn: false)
+                            state.trimEdge = .range
+                        case .inHandle, .outHandle, .move:
+                            state.endScrub(resumeFromIn: false)
+                            state.endTrim()
+                        default:
+                            state.endScrub(resumeFromIn: true)
+                        }
                     }
             )
             .simultaneousGesture(
@@ -259,12 +271,13 @@ struct TrimTimeline: View {
             .onAppear { zoom.trackWidth = w }
             .onChange(of: w) { zoom.trackWidth = w }
         }
-        .help("Kéo hai mép đoạn chọn để cắt · kéo phần giữa để dời đoạn · nhấp bên ngoài để tua · nhấp đúp để chọn cả cảnh\n⌥/⌘ + cuộn hoặc chụm hai ngón để thu phóng · cuộn ngang để di chuyển · giữ ⌘ khi kéo để tạm tắt bắt dính")
+        .help("Kéo hai mép đoạn chọn để cắt · kéo phần giữa để dời đoạn · nhấp để tua · nhấp đúp để chọn cả cảnh\n, / . nhích mép đang chọn (màu trắng) hoặc cả đoạn từng khung, giữ ⇧ để nhích 10 khung\n⌥/⌘ + cuộn hoặc chụm hai ngón để thu phóng · cuộn ngang để di chuyển · giữ ⌘ khi kéo để tạm tắt bắt dính")
     }
 
-    private var gripView: some View {
+    /// The edge `,` / `.` nudge is drawn white.
+    private func gripView(active: Bool) -> some View {
         RoundedRectangle(cornerRadius: 3)
-            .fill(Brand.bright)
+            .fill(active ? Color.white : Brand.bright)
             .frame(width: grip)
             .overlay(Capsule().fill(Color.black.opacity(0.6)).frame(width: 2, height: 16))
     }
@@ -283,19 +296,28 @@ struct TrimTimeline: View {
             let dIn = abs(x - x0), dOut = abs(x - x1)
             if min(dIn, dOut) <= grip + 4 {
                 drag.mode = dIn < dOut ? .inHandle : .outHandle
+                state.beginTrim(dIn < dOut ? .inPoint : .outPoint)
             } else if x > x0 && x < x1 {
-                drag.mode = .move(zoom.t(x, w) - clip.inPoint)
+                // Not a move yet: only once the pointer really travels.
+                drag.mode = .pressInside(zoom.t(x, w) - clip.inPoint)
             } else {
                 drag.mode = .scrub
             }
         }
+        if case .pressInside(let grab) = drag.mode {
+            guard abs(g.translation.width) > 3 else { return }
+            drag.mode = .move(grab)
+            state.beginTrim(.range)
+        }
         switch drag.mode {
         case .inHandle:
             state.setIn(t)
-            state.scrub(state.selected?.inPoint ?? t)
+            state.scrub(state.edgeFrameTime(.inPoint) ?? t)
         case .outHandle:
             state.setOut(t)
-            state.scrub(state.selected?.outPoint ?? t)
+            state.scrub(state.edgeFrameTime(.outPoint) ?? t)
+        case .pressInside:
+            break
         case .move(let grab):
             // Snap whichever edge lands closer to a cut.
             let newIn = raw - grab, len = clip.length

@@ -30,7 +30,7 @@ Bản cài đặt tự kiểm tra và cập nhật khi mở; bản di động ch
 4. Chọn tỉ lệ ở nút **Tỉ lệ**, chỉnh từng đoạn ở tab **Chỉnh sửa**.
 5. **Xuất GIF** (⌘↩, Windows: Ctrl+Enter).
 
-Phím tắt chung: Space phát/dừng · ←/→ từng khung (Shift: 1 giây) · I/O điểm vào/ra · ↑/↓ nhảy cảnh · X chọn cảnh · S bật/tắt bắt dính · =/- thu phóng timeline. Trên Windows: Ctrl + cuộn chuột để thu phóng timeline, cuộn chuột trên khung xem trước để thu phóng hình.
+Phím tắt chung: Space phát/dừng · ←/→ từng khung (Shift: 1 giây) · I/O điểm vào/ra · ↑/↓ nhảy cảnh · X chọn cảnh · S bật/tắt bắt dính · =/- thu phóng timeline. Bản Mac có thêm: , / . nhích mép đang chọn hoặc cả đoạn từng khung (⇧: 10 khung) · G duyệt cảnh dạng lưới · ⌘Z / ⇧⌘Z hoàn tác / làm lại. Trên Windows: Ctrl + cuộn chuột để thu phóng timeline, cuộn chuột trên khung xem trước để thu phóng hình.
 
 ## Phát triển
 

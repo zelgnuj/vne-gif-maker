@@ -67,7 +67,7 @@ final class AppState: ObservableObject {
     private var pendingSeeks = 0
 
     @Published private(set) var clips: [Clip] = [] {
-        didSet { session.scheduleSave(self); scheduleCardThumbs() }
+        didSet { session.scheduleSave(self); scheduleCardThumbs(); noteUndoableChange() }
     }
     private var cardThumbTask: Task<Void, Never>?
     private var writingCardThumb = false
@@ -93,9 +93,9 @@ final class AppState: ObservableObject {
     private var wasPlayingBeforeScrub = false
 
     private let d = UserDefaults.standard
-    @Published var aspect: Aspect { didSet { d.set(aspect.rawValue, forKey: "aspect"); syncPreview() } }
-    @Published var customW: Double { didSet { d.set(customW, forKey: "customW"); syncPreview() } }
-    @Published var customH: Double { didSet { d.set(customH, forKey: "customH"); syncPreview() } }
+    @Published var aspect: Aspect { didSet { d.set(aspect.rawValue, forKey: "aspect"); syncPreview(); noteUndoableChange() } }
+    @Published var customW: Double { didSet { d.set(customW, forKey: "customW"); syncPreview(); noteUndoableChange() } }
+    @Published var customH: Double { didSet { d.set(customH, forKey: "customH"); syncPreview(); noteUndoableChange() } }
     @Published var width: Int { didSet { d.set(width, forKey: "width"); syncPreview() } }
     @Published var fps: Int { didSet { d.set(fps, forKey: "fps") } }
     @Published var dither: Dither { didSet { d.set(dither.rawValue, forKey: "dither") } }
@@ -133,6 +133,7 @@ final class AppState: ObservableObject {
         minFps = d.object(forKey: "minFps") as? Int ?? 10
         minWidth = d.object(forKey: "minWidth") as? Int ?? 600
         forceLimit = d.object(forKey: "forceLimit") as? Bool ?? true
+        undoBase = undoSnapshot()
 
         preview.onIssue = { [weak self] in self?.previewIssue = $0 }
         for p in players {
@@ -204,6 +205,10 @@ final class AppState: ObservableObject {
 
     /// The previous session, offered on the start screen until the user reopens or dismisses it.
     @Published var savedSession: SessionStore.Saved?
+    /// "Duyệt cảnh": the scene grid replaces the preview.
+    @Published var browsingScenes = false {
+        didSet { if browsingScenes, isPlaying { togglePlay() } }
+    }
 
     func offerSession() {
         if let s = session.load(), !s.clips.isEmpty { savedSession = s }
@@ -226,6 +231,7 @@ final class AppState: ObservableObject {
             else if let first = ids.first { self.select(first, autoplay: false) }
             self.session.suspended = false
             self.session.scheduleSave(self)
+            self.resetUndo()        // reopening the session is not something to undo
             if !missing.isEmpty {
                 self.loadError = "Không tìm thấy \(missing.count) video của phiên trước (ổ đĩa chưa kết nối hoặc tệp đã bị di chuyển): "
                     + missing.joined(separator: ", ")
@@ -504,6 +510,7 @@ final class AppState: ObservableObject {
     }
 
     func mutateEdit(_ f: (inout ClipEdit) -> Void) {
+        pauseForEditing()
         mutateSelected { f(&$0.edit) }
         syncPreview()
     }
@@ -592,6 +599,7 @@ final class AppState: ObservableObject {
     /// selection there and keep its length (handy for "take 3 s from here").
     func markIn() {
         guard let cur = selected else { return }
+        trimEdge = .inPoint
         let t = frameStart(currentTime, cur)
         mutateSelected { c in
             if t > c.outPoint - Self.minLength {
@@ -609,6 +617,7 @@ final class AppState: ObservableObject {
     /// selection so it ends there and keep its length.
     func markOut() {
         guard let cur = selected else { return }
+        trimEdge = .outPoint
         let t = frameStart(currentTime, cur) + cur.frameDur     // include the frame on screen
         mutateSelected { c in
             if t < c.inPoint + Self.minLength {
@@ -620,6 +629,61 @@ final class AppState: ObservableObject {
             }
         }
         if let c = selected { timeline.reveal(c.inPoint, c.outPoint) }
+    }
+
+    // MARK: Trimming
+
+    /// Which part of the selection `,` / `.` nudge: the edge last dragged or marked, or the
+    /// whole range after it was moved.
+    enum TrimEdge { case inPoint, outPoint, range }
+    @Published var trimEdge: TrimEdge = .range
+    /// While true the preview shows the first and last frame side by side.
+    @Published private(set) var trimming = false
+    private var trimHide: Task<Void, Never>?
+
+    /// Editing while the preview plays makes everything lag: stop, and stay stopped.
+    func pauseForEditing() {
+        if isPlaying || playAll {
+            if scrubbing { wasPlayingBeforeScrub = false; isPlaying = false; playAll = false; stopPreload() }
+            else { togglePlay() }
+        }
+    }
+
+    func beginTrim(_ e: TrimEdge) {
+        pauseForEditing()
+        trimEdge = e
+        trimHide?.cancel()
+        trimming = true
+    }
+
+    func endTrim() {
+        trimHide?.cancel()
+        trimHide = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(900))
+            guard !Task.isCancelled else { return }
+            self?.trimming = false
+        }
+    }
+
+    /// The frame to show for an edge: the first frame, or the last one inside the selection.
+    func edgeFrameTime(_ e: TrimEdge) -> Double? {
+        guard let c = selected else { return nil }
+        return e == .outPoint ? c.outPoint - c.frameDur : c.inPoint
+    }
+
+    /// `,` / `.`: move the active edge (or the whole selection) by whole frames.
+    func nudge(frames n: Int) {
+        guard let c = selected else { return }
+        beginTrim(trimEdge)
+        let d = Double(n) * c.frameDur
+        switch trimEdge {
+        case .inPoint: setIn(c.inPoint + d)
+        case .outPoint: setOut(c.outPoint + d)
+        case .range: moveRange(to: c.inPoint + d)
+        }
+        if let t = edgeFrameTime(trimEdge) { seek(t) }
+        if let c = selected { timeline.reveal(c.inPoint, c.outPoint) }
+        endTrim()
     }
 
     // MARK: Playback
@@ -882,6 +946,17 @@ final class AppState: ObservableObject {
         if !isPlaying { seek(a) }
     }
 
+    /// From the scene grid: take [a, b].
+    func pickScene(_ a: Double, _ b: Double) {
+        guard let c = selected else { return }
+        let s = snapFrame(a, c), e = snapFrame(b, c)
+        guard e - s >= Self.minLength else { return }
+        mutateSelected { $0.inPoint = s; $0.outPoint = e }
+        browsingScenes = false
+        timeline.fit(s, e)
+        seek(s)
+    }
+
     /// ↑/↓: move the playhead to the previous/next scene cut.
     func jumpScene(_ direction: Int) {
         guard let c = selected else { return }
@@ -931,6 +1006,134 @@ final class AppState: ObservableObject {
         }
     }
 
+    // MARK: Undo / redo
+
+    /// What ⌘Z restores: the clips (order, in/out points, edits) and the output aspect.
+    /// Every change to those is picked up here, then coalesced: a drag, a scrub or a burst of
+    /// key presses becomes one step once things have been quiet for a moment.
+    private struct UndoSnapshot {
+        var clips: [Clip]
+        var selectedID: UUID?
+        var aspect: Aspect
+        var customW: Double
+        var customH: Double
+
+        func sameContent(as o: UndoSnapshot) -> Bool {
+            aspect == o.aspect && customW == o.customW && customH == o.customH
+                && clips.count == o.clips.count
+                && zip(clips, o.clips).allSatisfy { a, b in
+                    a.id == b.id && a.inPoint == b.inPoint && a.outPoint == b.outPoint && a.edit == b.edit
+                }
+        }
+    }
+    private var undoBase: UndoSnapshot!
+    private var undoStack: [UndoSnapshot] = []
+    private var redoStack: [UndoSnapshot] = []
+    private var undoCommit: Task<Void, Never>?
+    private var applyingUndo = false
+    @Published private(set) var canUndo = false
+    @Published private(set) var canRedo = false
+
+    private func undoSnapshot() -> UndoSnapshot {
+        UndoSnapshot(clips: clips, selectedID: selectedID, aspect: aspect, customW: customW, customH: customH)
+    }
+
+    private func noteUndoableChange() {
+        guard let base = undoBase, !applyingUndo, !session.suspended else { return }
+        let pending = !undoSnapshot().sameContent(as: base)
+        canUndo = !undoStack.isEmpty || pending
+        if pending { canRedo = false }
+        undoCommit?.cancel()
+        undoCommit = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(600))
+            guard !Task.isCancelled else { return }
+            self?.commitUndo()
+        }
+    }
+
+    /// Turns the changes since the last step into a new step.
+    private func commitUndo() {
+        undoCommit?.cancel()
+        undoCommit = nil
+        let now = undoSnapshot()
+        if let base = undoBase, !now.sameContent(as: base) {
+            undoStack.append(base)
+            if undoStack.count > 200 { undoStack.removeFirst() }
+            redoStack.removeAll()
+        }
+        undoBase = now
+        canUndo = !undoStack.isEmpty
+        canRedo = !redoStack.isEmpty
+    }
+
+    func resetUndo() {
+        undoCommit?.cancel()
+        undoCommit = nil
+        undoStack.removeAll()
+        redoStack.removeAll()
+        undoBase = undoSnapshot()
+        canUndo = false
+        canRedo = false
+    }
+
+    func undo() {
+        commitUndo()
+        guard let prev = undoStack.popLast() else { return }
+        redoStack.append(undoBase)
+        restoreUndo(prev)
+    }
+
+    func redo() {
+        commitUndo()
+        guard let next = redoStack.popLast() else { return }
+        undoStack.append(undoBase)
+        restoreUndo(next)
+    }
+
+    private func restoreUndo(_ s: UndoSnapshot) {
+        applyingUndo = true
+        let before = Dictionary(clips.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let keep = Set(s.clips.map(\.id))
+        // The clip whose change is being undone gets selected, so you see what happened.
+        let changed = s.clips.first { c in
+            guard let b = before[c.id] else { return true }
+            return b.inPoint != c.inPoint || b.outPoint != c.outPoint || b.edit != c.edit
+        }?.id
+        for c in clips where !keep.contains(c.id) { remove(c.id) }
+        // Clips still here keep what they learned since (thumbnails, scenes); only the
+        // user's choices go back.
+        let current = Dictionary(clips.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        var revived: [UUID] = []
+        clips = s.clips.map { old in
+            guard var c = current[old.id] else {
+                revived.append(old.id)
+                var c = old
+                c.sceneProgress = nil
+                return c
+            }
+            c.inPoint = old.inPoint
+            c.outPoint = old.outPoint
+            c.edit = old.edit
+            return c
+        }
+        if aspect != s.aspect { aspect = s.aspect }
+        if customW != s.customW { customW = s.customW }
+        if customH != s.customH { customH = s.customH }
+        for id in revived {
+            if let c = clips.first(where: { $0.id == id }) {
+                if c.thumbnails.isEmpty { makeThumbnails(for: id) }
+                if !c.scenesAnalyzed { analyzeScenes(for: id) }
+            }
+        }
+        let target = changed ?? (selected == nil ? (s.selectedID.flatMap { id in clips.first { $0.id == id }?.id } ?? clips.first?.id) : nil)
+        if let target { select(target, autoplay: isPlaying && !playAll ? nil : false) }
+        if case .done = status { status = .idle }
+        applyingUndo = false
+        undoBase = undoSnapshot()
+        canUndo = !undoStack.isEmpty
+        canRedo = !redoStack.isEmpty
+    }
+
     // MARK: Keyboard
 
     func installKeyMonitor() {
@@ -941,11 +1144,18 @@ final class AppState: ObservableObject {
                 guard let self, self.selected != nil else { return e }
                 if NSApp.keyWindow?.firstResponder is NSText { return e }
                 if !e.modifierFlags.intersection([.command, .control, .option]).isEmpty { return e }
+                if e.keyCode == 5 { self.browsingScenes.toggle(); return nil }    // G
+                if self.browsingScenes {
+                    if e.keyCode == 53 { self.browsingScenes = false; return nil }  // Esc
+                    return e
+                }
                 let big = e.modifierFlags.contains(.shift)
                 switch e.keyCode {
                 case 49: self.togglePlay(); return nil                  // space
                 case 123: big ? self.step(seconds: -1) : self.step(frames: -1); return nil   // ←
                 case 124: big ? self.step(seconds: 1) : self.step(frames: 1); return nil     // →
+                case 43: self.nudge(frames: big ? -10 : -1); return nil  // ,
+                case 47: self.nudge(frames: big ? 10 : 1); return nil    // .
                 case 34: self.markIn(); return nil                       // I
                 case 31: self.markOut(); return nil                      // O
                 case 126: self.jumpScene(-1); return nil                // ↑

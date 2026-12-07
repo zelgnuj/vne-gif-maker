@@ -49,6 +49,23 @@ struct VNEGifMakerApp: App {
                 Button("Giới thiệu \(Brand.name)") { showAbout() }
                 Button("Kiểm tra cập nhật…") { Task { await Updater.shared.check(userInitiated: true) } }
             }
+            CommandGroup(replacing: .undoRedo) {
+                Button("Hoàn tác") {
+                    // While typing in a field, ⌘Z belongs to the field.
+                    if NSApp.keyWindow?.firstResponder is NSText {
+                        NSApp.sendAction(Selector(("undo:")), to: nil, from: nil)
+                    } else { state.undo() }
+                }
+                .keyboardShortcut("z")
+                .disabled(!state.canUndo && !(NSApp.keyWindow?.firstResponder is NSText))
+                Button("Làm lại") {
+                    if NSApp.keyWindow?.firstResponder is NSText {
+                        NSApp.sendAction(Selector(("redo:")), to: nil, from: nil)
+                    } else { state.redo() }
+                }
+                .keyboardShortcut("z", modifiers: [.command, .shift])
+                .disabled(!state.canRedo && !(NSApp.keyWindow?.firstResponder is NSText))
+            }
             CommandGroup(replacing: .newItem) {
                 Button("Thêm video…") { state.openPanel() }
                     .keyboardShortcut("o")

@@ -17,8 +17,14 @@ struct ContentView: View {
             } else {
                 HStack(spacing: 0) {
                     VStack(spacing: 0) {
-                        PreviewArea()
-                            .padding([.horizontal, .top], 12)
+                        Group {
+                            if state.browsingScenes, let c = state.selected {
+                                SceneBrowser(clip: c)
+                            } else {
+                                PreviewArea()
+                            }
+                        }
+                        .padding([.horizontal, .top], 12)
                         TransportBar()
                             .padding(.horizontal, 12)
                             .padding(.vertical, 8)
@@ -315,6 +321,11 @@ struct PreviewArea: View {
                     .position(x: out.midX, y: out.midY)
             }
         }
+        .overlay {
+            if state.trimming, let c = state.selected {
+                TrimTwoUp(clip: c, aspect: state.outputAspect, edge: state.trimEdge)
+            }
+        }
         .background(Color(white: 0.07))
         .clipShape(RoundedRectangle(cornerRadius: 8))
     }
@@ -442,6 +453,9 @@ struct SceneControls: View {
                 .help("Về điểm cắt cảnh trước (↑)")
             Button { state.jumpScene(1) } label: { Image(systemName: "chevron.right") }
                 .help("Tới điểm cắt cảnh sau (↓)")
+            Toggle(isOn: $state.browsingScenes) { Label("Duyệt cảnh", systemImage: "square.grid.3x2") }
+                .toggleStyle(.button)
+                .help("Xem video dạng lưới cảnh: rê chuột để xem nhanh, nhấp để lấy cảnh (G)")
             Button("Chọn cảnh") { state.selectScene() }
                 .help("Chọn trọn cảnh tại vị trí hiện tại (X) — hoặc nhấp đúp lên timeline")
             Toggle(isOn: $state.snapToScenes) {
