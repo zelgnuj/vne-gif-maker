@@ -189,6 +189,8 @@ final class AppState: ObservableObject {
     func openPanel() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.movie, .video, .mpeg4Movie, .quickTimeMovie]
+            + ["webm", "mkv", "mxf", "mts", "m2ts", "ts", "avi", "flv", "mpg", "mpeg", "vob"]
+                .compactMap { UTType(filenameExtension: $0) }
         panel.allowsMultipleSelection = true
         if panel.runModal() == .OK { add(panel.urls) }
     }
@@ -239,36 +241,64 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// Default selection: whole clip if short, else the first 3 s.
+    private func newClip(_ url: URL, asset: AVURLAsset, duration dur: Double, size: CGSize, fps: Double) -> Clip {
+        let fd = fps > 1 ? 1 / fps : 1.0 / 30
+        let out = dur <= 6 ? dur : 3
+        var clip = Clip(url: url, asset: asset, duration: dur, size: size, inPoint: 0,
+                        outPoint: (out / fd).rounded(.down) * fd)
+        clip.frameDur = fd
+        clip.edit.fit = size.height > size.width   // vertical → fit + blurred bg by default
+        return clip
+    }
+
+    private func loadWithAVFoundation(_ url: URL) async throws -> Clip {
+        let asset = AVURLAsset(url: url)
+        let dur = try await asset.load(.duration).seconds
+        guard dur.isFinite, dur > 0, let track = try await asset.loadTracks(withMediaType: .video).first else {
+            throw EncodeError.ffmpeg("Tệp không chứa luồng video.")
+        }
+        let (size, transform) = try await track.load(.naturalSize, .preferredTransform)
+        let r = CGRect(origin: .zero, size: size).applying(transform)
+        let disp = CGSize(width: abs(r.width), height: abs(r.height))
+        let fps = Double((try? await track.load(.nominalFrameRate)) ?? 30)
+        var previewAsset = asset
+        var previewTransform = transform
+        let decodable = (try? await track.load(.isDecodable)) ?? true
+        if !decodable {
+            preparing = "Đang tạo bản xem trước cho “\(url.lastPathComponent)”…"
+            defer { preparing = nil }
+            previewAsset = AVURLAsset(url: try await GifEncoder.makeProxy(for: url))
+            previewTransform = .identity
+        }
+        var clip = newClip(url, asset: previewAsset, duration: dur, size: disp, fps: fps)
+        clip.previewTransform = previewTransform
+        clip.isProxy = !decodable
+        return clip
+    }
+
+    /// Files macOS can't open at all (WebM, MKV, MXF…): ffmpeg reads them, the preview plays
+    /// an H.264 proxy, and the export still uses the original.
+    private func loadWithFFmpeg(_ url: URL) async throws -> Clip {
+        let info = try await GifEncoder.probe(url)
+        preparing = "Đang tạo bản xem trước cho “\(url.lastPathComponent)”…"
+        defer { preparing = nil }
+        let proxy = AVURLAsset(url: try await GifEncoder.makeProxy(for: url))
+        var clip = newClip(url, asset: proxy, duration: info.duration, size: info.size, fps: info.fps)
+        clip.isProxy = true
+        return clip
+    }
+
     @discardableResult
     private func addOne(_ url: URL, restore: SessionStore.SavedClip? = nil) async -> UUID? {
-        let asset = AVURLAsset(url: url)
         do {
-            let dur = try await asset.load(.duration).seconds
-            guard let track = try await asset.loadTracks(withMediaType: .video).first else {
-                throw EncodeError.ffmpeg("Tệp không chứa luồng video.")
+            var clip: Clip
+            if let c = try? await loadWithAVFoundation(url) {
+                clip = c
+            } else {
+                clip = try await loadWithFFmpeg(url)
             }
-            let (size, transform) = try await track.load(.naturalSize, .preferredTransform)
-            let r = CGRect(origin: .zero, size: size).applying(transform)
-            let disp = CGSize(width: abs(r.width), height: abs(r.height))
-            var previewAsset = asset
-            var previewTransform = transform
-            let decodable = (try? await track.load(.isDecodable)) ?? true
-            if !decodable {
-                preparing = "Đang tạo bản xem trước cho “\(url.lastPathComponent)”…"
-                defer { preparing = nil }
-                previewAsset = AVURLAsset(url: try await GifEncoder.makeProxy(for: url))
-                previewTransform = .identity
-            }
-            // Default selection: whole clip if short, else first 3s.
-            let out = dur <= 6 ? dur : 3
-            let fps = Double((try? await track.load(.nominalFrameRate)) ?? 30)
-            let fd = fps > 1 ? 1 / fps : 1.0 / 30
-            var clip = Clip(url: url, asset: previewAsset, duration: dur, size: disp, inPoint: 0,
-                            outPoint: (out / fd).rounded(.down) * fd)
-            clip.frameDur = fd
-            clip.previewTransform = previewTransform
-            clip.isProxy = !decodable
-            clip.edit.fit = disp.height > disp.width   // vertical → fit + blurred bg by default
+            let dur = clip.duration
             if let r = restore {
                 let a = min(max(0, r.inPoint), dur), b = min(max(a, r.outPoint), dur)
                 if b - a >= Self.minLength { clip.inPoint = a; clip.outPoint = b }
@@ -284,7 +314,9 @@ final class AppState: ObservableObject {
             analyzeScenes(for: clip.id)
             return clip.id
         } catch {
-            loadError = "“\(url.lastPathComponent)”: \(error.localizedDescription)"
+            // Several files can fail in one drop: list them all.
+            let msg = "“\(url.lastPathComponent)”: \(error.localizedDescription)"
+            loadError = loadError.map { $0 + "\n\n" + msg } ?? msg
             return nil
         }
     }

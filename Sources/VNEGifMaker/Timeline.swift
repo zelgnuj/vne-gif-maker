@@ -494,7 +494,7 @@ struct TimeRuler: View {
     }
 
     static func label(_ t: Double, step: Double, total: Double) -> String {
-        let s = max(0, t)
+        let s = (max(0, t) * 100).rounded() / 100      // ticks add up float error (1.9999 → "0:01")
         let h = Int(s) / 3600, m = (Int(s) % 3600) / 60, sec = Int(s) % 60
         var out = total >= 3600 ? String(format: "%d:%02d:%02d", h, m, sec) : String(format: "%d:%02d", m, sec)
         if step < 1 { out += "," + String(Int(((s - s.rounded(.down)) * 10).rounded()) % 10) }

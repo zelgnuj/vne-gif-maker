@@ -6,6 +6,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
         MainActor.assumeIsolated { Updater.shared.checkOnLaunch() }
+        DispatchQueue.global(qos: .utility).async { GifEncoder.pruneProxies() }
+        MainActor.assumeIsolated { warnIfNotInstalled() }
     }
 
     // Load the previous session (offered on the start screen) before any launch files open.
@@ -100,4 +102,20 @@ func showAbout() {
         .credits: credits,
     ])
     NSApp.activate(ignoringOtherApps: true)
+}
+
+/// Opened straight from the .dmg (or a quarantined copy macOS runs from a hidden place):
+/// it works, but can't update itself and is gone once the disk image is ejected.
+@MainActor
+func warnIfNotInstalled() {
+    let path = Bundle.main.bundlePath
+    guard path.hasPrefix("/Volumes/") || path.contains("/AppTranslocation/") else { return }
+    let a = NSAlert()
+    a.messageText = "Hãy chép app vào thư mục Applications"
+    a.informativeText = "Bạn đang mở \(Brand.name) ngay trong ổ đĩa cài đặt (.dmg), nên app không tự cập nhật được và sẽ mất khi đóng ổ đĩa.\n\nThoát app, kéo biểu tượng app vào thư mục Applications rồi mở lại từ đó."
+    a.addButton(withTitle: "Mở thư mục Applications")
+    a.addButton(withTitle: "Để sau")
+    if a.runModal() == .alertFirstButtonReturn {
+        NSWorkspace.shared.open(URL(fileURLWithPath: "/Applications"))
+    }
 }

@@ -212,7 +212,7 @@ struct DropZone: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
                 .keyboardShortcut("o")
-                Text("MP4, MOV, M4V · H.264, HEVC, ProRes, AV1")
+                Text("MP4, MOV, M4V, MKV, WebM · H.264, HEVC, ProRes, AV1, VP9")
                     .font(.caption)
                     .foregroundStyle(.tertiary)
             }

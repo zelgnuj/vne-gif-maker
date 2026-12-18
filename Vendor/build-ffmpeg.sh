@@ -12,9 +12,9 @@ PKG_CONFIG_PATH="$DAV1D/lib/pkgconfig" ./configure \
   --disable-ffplay --disable-ffprobe \
   --enable-zlib --enable-videotoolbox --enable-libdav1d \
   --enable-protocol=file,pipe \
-  --enable-demuxer=mov,matroska,avi,mpegts,flv,mpegps \
-  --enable-decoder=libdav1d,h264,hevc,prores,mpeg4,mpeg2video,mpeg1video,h263,vp8,vp9,mjpeg,png \
-  --enable-parser=h264,hevc,mpeg4video,mpegvideo,vp8,vp9,av1,mjpeg,png,h263 \
+  --enable-demuxer=mov,matroska,avi,mpegts,flv,mpegps,mxf,dv \
+  --enable-decoder=libdav1d,h264,hevc,prores,mpeg4,mpeg2video,mpeg1video,h263,vp8,vp9,mjpeg,png,dnxhd,dvvideo \
+  --enable-parser=h264,hevc,mpeg4video,mpegvideo,vp8,vp9,av1,mjpeg,png,h263,dnxhd \
   --enable-hwaccel=h264_videotoolbox,hevc_videotoolbox,prores_videotoolbox,vp9_videotoolbox,mpeg4_videotoolbox,mpeg2_videotoolbox,mpeg1_videotoolbox,h263_videotoolbox \
   --enable-bsf=vp9_superframe_split \
   --enable-filter=setpts,fps,format,crop,transpose,hflip,vflip,rotate,split,scale,boxblur,eq,overlay,hqdn3d,unsharp,setsar,concat,palettegen,paletteuse,null,buffer,buffersink,trim,copy,pad,anull,aformat,atrim,abuffer,abuffersink,scdet \

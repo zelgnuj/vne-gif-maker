@@ -351,6 +351,73 @@ enum GifEncoder {
         return SHA256.hash(data: Data(key.utf8)).prefix(10).map { String(format: "%02x", $0) }.joined()
     }
 
+    /// What ffmpeg reads from a file macOS itself can't open (WebM, MXF, …).
+    struct Probe {
+        var duration: Double
+        var size: CGSize          // display size (rotation applied)
+        var fps: Double
+    }
+
+    static func probe(_ src: URL) async throws -> Probe {
+        guard let ffmpeg = ffmpegPath else { throw EncodeError.noFFmpeg }
+        let text: String = try await withCheckedThrowingContinuation { c in
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: ffmpeg)
+            p.arguments = ["-hide_banner", "-nostdin", "-i", src.path]
+            let err = Pipe()
+            p.standardError = err
+            p.standardOutput = FileHandle.nullDevice
+            p.terminationHandler = { _ in
+                c.resume(returning: String(data: err.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? "")
+            }
+            do { try p.run() } catch { c.resume(throwing: error) }
+        }
+        func first(_ pattern: String, in s: String) -> [String]? {
+            guard let re = try? NSRegularExpression(pattern: pattern),
+                  let m = re.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) else { return nil }
+            return (1..<m.numberOfRanges).compactMap { Range(m.range(at: $0), in: s).map { String(s[$0]) } }
+        }
+        guard let line = text.split(separator: "\n").first(where: { $0.contains("Video:") }).map(String.init),
+              let wh = first(#"[ ,](\d{2,5})x(\d{2,5})[ ,\[]"#, in: line + " "),
+              let w = Double(wh[0]), let h = Double(wh[1]),
+              let d = first(#"Duration: (\d+):(\d+):([\d.]+)"#, in: text),
+              let hh = Double(d[0]), let mm = Double(d[1]), let ss = Double(d[2])
+        else {
+            throw EncodeError.ffmpeg(text.contains("Video:")
+                ? "Không đọc được thông tin video."
+                : "Tệp không chứa video, hoặc định dạng chưa được hỗ trợ.")
+        }
+        let fps = first(#"([\d.]+) fps"#, in: line).flatMap { Double($0[0]) }
+            ?? first(#"([\d.]+) tbr"#, in: line).flatMap { Double($0[0]) } ?? 30
+        let rot = first(#"rotation of (-?[\d.]+) degrees"#, in: text).flatMap { Double($0[0]) } ?? 0
+        let turned = Int(abs(rot).rounded()) % 180 == 90
+        return Probe(duration: hh * 3600 + mm * 60 + ss,
+                     size: turned ? CGSize(width: h, height: w) : CGSize(width: w, height: h),
+                     fps: fps > 1 && fps < 241 ? fps : 30)
+    }
+
+    /// Keeps the proxy cache from growing without end: drops proxies unused for 14 days, then
+    /// the oldest until the rest fit in 3 GB.
+    static func pruneProxies() {
+        let fm = FileManager.default
+        let dir = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("VNEGifMaker/proxies", isDirectory: true)
+        let keys: [URLResourceKey] = [.contentAccessDateKey, .contentModificationDateKey, .fileSizeKey]
+        guard let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: keys) else { return }
+        var items = files.compactMap { u -> (URL, Date, Int)? in
+            guard let v = try? u.resourceValues(forKeys: Set(keys)) else { return nil }
+            return (u, max(v.contentAccessDate ?? .distantPast, v.contentModificationDate ?? .distantPast), v.fileSize ?? 0)
+        }.sorted { $0.1 > $1.1 }
+        let cutoff = Date().addingTimeInterval(-14 * 86400)
+        var total = 0
+        items.removeAll { item in
+            total += item.2
+            let drop = item.1 < cutoff || total > 3_000_000_000
+            if drop { try? fm.removeItem(at: item.0) }
+            return drop
+        }
+    }
+
     /// H.264 preview proxy for sources AVFoundation can't decode (e.g. AV1 on M1/M2).
     /// Cached in ~/Library/Caches/VNEGifMaker/proxies. Export still uses the original.
     static func makeProxy(for src: URL) async throws -> URL {
@@ -360,7 +427,10 @@ enum GifEncoder {
             .appendingPathComponent("VNEGifMaker/proxies", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let out = dir.appendingPathComponent("\(hash).mp4")
-        if FileManager.default.fileExists(atPath: out.path) { return out }
+        if FileManager.default.fileExists(atPath: out.path) {
+            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: out.path)
+            return out
+        }
         let tmp = dir.appendingPathComponent("\(hash).part.mp4")
         try await run(ffmpeg, [
             "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i", src.path,
